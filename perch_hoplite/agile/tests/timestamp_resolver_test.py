@@ -31,6 +31,12 @@ from perch_hoplite.db import sqlite_usearch_impl
 from absl.testing import parameterized
 
 
+def _sources(base_path):
+  return config_dict.ConfigDict(
+      {'audio_globs': [{'dataset_name': 'p', 'base_path': base_path}]}
+  )
+
+
 class ExampleTimestampResolver(timestamp_resolver.TimestampResolver):
   """Concrete class for testing TimestampResolver base behavior."""
 
@@ -70,45 +76,46 @@ class TimestampResolverTest(parameterized.TestCase):
     raise ValueError(f'Unknown db_type: {db_type}')
 
   @parameterized.parameters('in_mem', 'sqlite_usearch')
-  def test_get_recording_filepath_simple(self, db_type):
+  def test_get_recording_filepath_project_root(self, db_type):
     db = self.get_db(db_type)
-    # Setup resolver
+    db.insert_metadata('audio_sources', _sources('/data/audio'))
+    dep = db.insert_deployment(name='d', project='p')
+    rec = db.get_recording(db.insert_recording('d/file.wav', deployment_id=dep))
     resolver = ExampleTimestampResolver(db=db)
-
-    # Test file that does not exist but starts with '/'
-    recording = datatypes.Recording(
-        id=1, filename='/abs/path/file.wav', deployment_id=1
+    self.assertEqual(
+        resolver.get_recording_filepath(rec),
+        epath.Path('/data/audio/d/file.wav'),
     )
-    filepath = resolver.get_recording_filepath(recording)
-    self.assertEqual(filepath, epath.Path('/abs/path/file.wav'))
 
   @parameterized.parameters('in_mem', 'sqlite_usearch')
-  def test_get_recording_filepath_base_path(self, db_type):
+  def test_get_recording_filepath_gcs_root(self, db_type):
     db = self.get_db(db_type)
-    # Setup resolver with base path
+    db.insert_metadata('audio_sources', _sources('gs://b/audio/'))
+    dep = db.insert_deployment(name='d', project='p')
+    rec = db.get_recording(db.insert_recording('file.wav', deployment_id=dep))
+    resolver = ExampleTimestampResolver(db=db)
+    self.assertEqual(
+        resolver.get_recording_filepath(rec),
+        epath.Path('gs://b/audio/file.wav'),
+    )
+
+  @parameterized.parameters('in_mem', 'sqlite_usearch')
+  def test_get_recording_filepath_base_path_override(self, db_type):
+    db = self.get_db(db_type)
     resolver = ExampleTimestampResolver(db=db, base_path='/base/dir')
-
     recording = datatypes.Recording(id=1, filename='file.wav', deployment_id=1)
-    filepath = resolver.get_recording_filepath(recording)
-    self.assertEqual(filepath, epath.Path('/base/dir/file.wav'))
+    self.assertEqual(
+        resolver.get_recording_filepath(recording),
+        epath.Path('/base/dir/file.wav'),
+    )
 
   @parameterized.parameters('in_mem', 'sqlite_usearch')
-  def test_get_recording_filepath_audio_sources_metadata(self, db_type):
+  def test_get_recording_filepath_no_root_raises(self, db_type):
     db = self.get_db(db_type)
-    # Store audio_sources metadata in DB
-    embed_config = config_dict.ConfigDict(
-        {
-            'audio_globs': [
-                {'base_path': 'gs://metadata/base'},
-            ]
-        }
-    )
-    db.insert_metadata('audio_sources', embed_config)
-
-    resolver = ExampleTimestampResolver(db=db)
-    recording = datatypes.Recording(id=1, filename='song.wav', deployment_id=1)
-    filepath = resolver.get_recording_filepath(recording)
-    self.assertEqual(filepath, epath.Path('gs://metadata/base/song.wav'))
+    dep = db.insert_deployment(name='d', project='p')
+    rec = db.get_recording(db.insert_recording('file.wav', deployment_id=dep))
+    with self.assertRaises(ValueError):
+      ExampleTimestampResolver(db=db).get_recording_filepath(rec)
 
   @parameterized.parameters('in_mem', 'sqlite_usearch')
   def test_get_offset_timestamp(self, db_type):

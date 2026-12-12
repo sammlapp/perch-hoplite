@@ -17,8 +17,8 @@
 
 import abc
 import datetime
-from absl import logging
 from etils import epath
+from perch_hoplite.db import audio_roots
 from perch_hoplite.db import datatypes
 from perch_hoplite.db import interface
 
@@ -37,41 +37,15 @@ class TimestampResolver(abc.ABC):
   def get_recording_filepath(
       self, recording: datatypes.Recording
   ) -> epath.Path:
-    """Determines the full filepath for a recording."""
+    """Determines the full filepath for a recording.
 
-    filename = recording.filename
-    path = epath.Path(filename)
-    if (
-        str(filename).startswith(('gs://', 'http://', 'https://', '/'))
-        or path.exists()
-    ):
-      return path
-
-    if self.base_path:
-      candidate = self.base_path / filename
-      if (
-          str(self.base_path).startswith(('gs://', 'http://', 'https://', '/'))
-          or candidate.exists()
-      ):
-        return candidate
-
-    # Attempt to locate base_path from database metadata
-    try:
-      embed_config = self.db.get_metadata('audio_sources')
-      if embed_config and 'audio_globs' in embed_config:
-        for glob_cfg in embed_config['audio_globs']:
-          base = glob_cfg.get('base_path')
-          if base:
-            candidate = epath.Path(base) / filename
-            if (
-                str(base).startswith(('gs://', 'http://', 'https://'))
-                or candidate.exists()
-            ):
-              return candidate
-    except Exception as e:  # pylint: disable=broad-except
-      logging.debug('Could not retrieve audio_sources from db metadata: %s', e)
-
-    return path
+    Uses the audio root of the recording's project, unless an explicit
+    `base_path` override was given to the resolver.
+    """
+    if self.base_path is not None:
+      audio_roots.validate_filename(recording.filename)
+      return self.base_path / recording.filename
+    return epath.Path(audio_roots.resolve_recording_path(self.db, recording))
 
   def get_filepath_timestamp(
       self,

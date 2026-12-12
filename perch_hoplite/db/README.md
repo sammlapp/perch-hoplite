@@ -278,6 +278,80 @@ db.remove_recording(recording_id=2)
 **Warning!** Be careful that removing a recording triggers the removal of
 associated windows and annotations.
 
+### Locating and Relocating Audio
+
+A recording's `filename` is a path *relative* to its project's audio root. The
+audio root (`base_path`) is stored per project (the project of a deployment is
+the `dataset_name` of an entry) in the `audio_sources` metadata of the database,
+which is written when embedding with `EmbedWorker`:
+
+```python
+db.get_metadata('audio_sources').to_dict()
+# {'audio_globs': [{'dataset_name': 'my_project',
+#                   'base_path': '/Volumes/HD/audio',
+#                   'file_glob': '*/*.wav', ...}]}
+```
+
+Roots are plain strings: a local directory or a URI such as `gs://bucket/audio`.
+To find a recording's audio, use `audio_roots`:
+
+```python
+from perch_hoplite.db import audio_roots
+
+recording = db.get_recording(recording_id=1)
+audio_roots.resolve_recording_path(db, recording)
+# '/Volumes/HD/audio/site1/file.wav'
+```
+
+If the audio moves (a renamed folder, a new machine, a copy in cloud storage),
+the database does not need to be rebuilt. Replace the old prefix with the new
+one, once:
+
+```python
+audio_roots.update_audio_root(db, '/Volumes/HD/audio', 'gs://my-bucket/audio')
+```
+
+This rewrites the `base_path` of every project whose root starts with the old
+prefix (whole path components only: `/data/a` does not match `/data/ab`), and
+commits. Everything that reads the audio roots from the database, such as
+`audio_roots`, `EmbeddingDisplayGroup` and the timestamp resolvers, then picks
+up the new location. Options:
+
+-   `dry_run=True` returns the planned changes without applying them.
+-   `project='my_project'` only updates that project.
+-   By default, a few recordings per project are checked to exist under the new
+    root, and nothing is changed if any are missing. For remote roots this makes
+    requests (and needs credentials); pass `validate=False` to skip it.
+
+**Warning!** Update the audio root *before* running `EmbedWorker` again on a
+moved dataset. The root stored in the database takes precedence over the
+`base_path` in the config you pass to the worker, so otherwise it keeps reading
+audio from the old, stale location.
+
+All deployments of a project move together: individual deployments can't be
+relocated separately, and filenames must be relative, POSIX-style paths (no
+leading `/`, no `://`).
+
+If a *single* deployment's audio folder has moved, there is no database change
+that points just that deployment elsewhere, because a recording's location is
+always `<project root>/<filename>` (e.g. `<root>/site1/file.wav`). Instead, make
+the audio reachable at that location again, for example with a symbolic link
+named after the deployment folder:
+
+```python
+import os
+
+root = audio_roots.get_audio_roots(db)['my_project']  # Local roots only.
+os.symlink('/new/disk/site1', os.path.join(root, 'site1'))
+
+recording = db.get_all_recordings()[0]
+assert os.path.exists(audio_roots.resolve_recording_path(db, recording))
+```
+
+(Run this after removing or renaming the stale `site1` folder if one is still
+there.) This does not work for cloud roots such as `gs://`, which have no
+symlinks. There, copy the deployment's folder to `<root>/site1/`.
+
 ### Working with Individual Windows and Embeddings
 
 Every new window requires at least a `recording_id`, some `offsets` and an

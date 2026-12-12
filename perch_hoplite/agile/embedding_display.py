@@ -30,6 +30,7 @@ from matplotlib import pyplot as plt
 from ml_collections import config_dict
 import numpy as np
 from perch_hoplite import audio_io
+from perch_hoplite.db import audio_roots
 from perch_hoplite.db import datatypes
 from perch_hoplite.db import interface
 from perch_hoplite.db import search_results
@@ -368,6 +369,7 @@ class EmbeddingDisplayGroup:
   ) -> 'EmbeddingDisplayGroup':
     """Create an EmbeddingDisplayGroup from a Hoplite TopKSearchResults object."""
     members = []
+    roots = audio_roots.get_audio_roots(db)
     for result in results:
       window_id = int(result.window_id)
       window = db.get_window(window_id)
@@ -387,7 +389,7 @@ class EmbeddingDisplayGroup:
               recording_id=window.recording_id,
               offsets=window.offsets,
               dataset_name=deployment.project,
-              uri=recording.filename,
+              uri=audio_roots.resolve_path(db, deployment, recording, roots),
               offset_s=window.offsets[0],
               score=result.sort_score,
               sample_rate_hz=sample_rate_hz,
