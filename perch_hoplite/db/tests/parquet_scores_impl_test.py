@@ -213,6 +213,21 @@ class ParquetScoresDBTest(parameterized.TestCase):
     self.assertEqual(same_id, deployment_id)
     self.assertEqual(db.get_deployment(deployment_id).extra, 99)
 
+  def test_deployment_reserved_word_extra_column(self):
+    db = self.make_db()
+    deployment_id = db.insert_deployment(name='d1', project='p1', group='x')
+    self.assertEqual(db.get_deployment(deployment_id).group, 'x')
+    self.assertEqual(
+        db.get_extra_table_columns()['deployments'], {'group': str}
+    )
+
+    # Once the deployment has recordings, DuckDB refuses the upsert and the
+    # fallback lookup + UPDATE runs: it must quote the column name too.
+    db.insert_recording(filename='f1.wav', deployment_id=deployment_id)
+    same_id = db.insert_deployment(name='d1', project='p1', group='y')
+    self.assertEqual(same_id, deployment_id)
+    self.assertEqual(db.get_deployment(deployment_id).group, 'y')
+
   def test_insert_deployment_omitted_fields_preserve_existing_values(self):
     # Regression test: a duplicate-matching insert_deployment() call that
     # omits latitude/longitude (they default to None) must NOT blank out
@@ -987,6 +1002,25 @@ class ParquetScoresDBTest(parameterized.TestCase):
     )
     self.assertIn('management_unit', result.columns)
     self.assertEqual(set(result['stratum']), {'u1', 'u2'})
+
+  def test_select_detections_by_deployment_fields_reserved_word(self):
+    db = self.make_db()
+    d1 = db.insert_deployment(name='d1', project='p', group='g1')
+    d2 = db.insert_deployment(name='d2', project='p', group='g2')
+    r1 = db.insert_recording(filename='f0.wav', deployment_id=d1)
+    r2 = db.insert_recording(filename='f0.wav', deployment_id=d2)
+    db.insert_detection(
+        recording_id=r1, offsets=[0.0, 3.0], class_name='alpha', score=0.9
+    )
+    db.insert_detection(
+        recording_id=r2, offsets=[0.0, 3.0], class_name='alpha', score=0.5
+    )
+
+    result = db.select_detections(
+        selection='top', n=10, by_deployment_fields=['group']
+    )
+    self.assertIn('group', result.columns)
+    self.assertEqual(set(result['stratum']), {'g1', 'g2'})
 
   def test_select_detections_by_deployment_and_by_deployment_fields_raises(
       self,

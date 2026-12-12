@@ -243,7 +243,7 @@ def format_sql_insert_values(
     if not is_valid_sql_identifier(key):
       raise ValueError(f'`{key}` is not a valid SQL identifier.')
 
-  columns = list(kwargs.keys())
+  columns = [quote_sql_identifier(key) for key in kwargs]
   placeholders = ['?'] * len(columns)
   values = normalize_sql_value(list(kwargs.values()))
 
@@ -305,7 +305,10 @@ def format_sql_update_on_conflict(table: str, *args: str) -> str:
     return 'DO NOTHING'
   else:
     update_clauses_str = ', '.join(
-        f'{key} = COALESCE(excluded.{key}, {table}.{key})' for key in args
+        f'{quote_sql_identifier(key)} = COALESCE('
+        f'excluded.{quote_sql_identifier(key)},'
+        f' {table}.{quote_sql_identifier(key)})'
+        for key in args
     )
     return f'DO UPDATE SET {update_clauses_str}'
 
@@ -380,9 +383,9 @@ def format_sql_where_conditions(
         continue
 
       if table_prefix:
-        column = f'{table_prefix}.{key}'
+        column = f'{table_prefix}.{quote_sql_identifier(key)}'
       else:
-        column = key
+        column = quote_sql_identifier(key)
 
       if not is_valid_sql_identifier(key):
         raise ValueError(
@@ -930,7 +933,7 @@ class ParquetScoresDB(interface.HopliteDBInterface):
 
     self.db.execute(f"""
         ALTER TABLE {table_name}
-        ADD COLUMN {column_name} {PYTHON_TYPE_TO_SQL_TYPE[column_type]}
+        ADD COLUMN {quote_sql_identifier(column_name)} {PYTHON_TYPE_TO_SQL_TYPE[column_type]}
         """)
 
     self.__dict__.pop('_extra_table_columns', None)
@@ -1135,7 +1138,9 @@ class ParquetScoresDB(interface.HopliteDBInterface):
         **insert_kwargs
     )
     update_clause_str = format_sql_update_on_conflict(table, *update_columns)
-    conflict_columns_str = ', '.join(conflict_columns)
+    conflict_columns_str = ', '.join(
+        quote_sql_identifier(c) for c in conflict_columns
+    )
 
     try:
       result = self.db.execute(
@@ -1156,7 +1161,9 @@ class ParquetScoresDB(interface.HopliteDBInterface):
 
       # Fall back to an explicit lookup + plain UPDATE, which DuckDB allows
       # against a row that is referenced by a foreign key elsewhere.
-      lookup_conditions = ' AND '.join(f'{c} = ?' for c in conflict_columns)
+      lookup_conditions = ' AND '.join(
+          f'{quote_sql_identifier(c)} = ?' for c in conflict_columns
+      )
       lookup_values = [insert_kwargs[c] for c in conflict_columns]
       existing = self.db.execute(
           f'SELECT id FROM {table} WHERE {lookup_conditions}', lookup_values
@@ -1174,7 +1181,9 @@ class ParquetScoresDB(interface.HopliteDBInterface):
         # upsert (see `format_sql_update_on_conflict`): a caller who omits
         # a field (or passes `None`) leaves the existing value untouched.
         set_clause = ', '.join(
-            f'{c} = COALESCE(?, {table}.{c})' for c in update_columns
+            f'{quote_sql_identifier(c)} = COALESCE(?,'
+            f' {table}.{quote_sql_identifier(c)})'
+            for c in update_columns
         )
         update_values = [insert_kwargs[c] for c in update_columns] + [row_id]
         self.db.execute(
@@ -2894,6 +2903,9 @@ class ParquetScoresDB(interface.HopliteDBInterface):
       output_columns.append('stratum')
     if date_bins is not None:
       output_columns.append('date_bin_label')
+    output_columns_sql = ', '.join(
+        quote_sql_identifier(c) for c in output_columns
+    )
 
     try:
       base_query = f"""
@@ -2942,7 +2954,7 @@ class ParquetScoresDB(interface.HopliteDBInterface):
                 FROM binned
                 WHERE bin_idx IS NOT NULL
             )
-            SELECT {', '.join(output_columns)}, bin_idx
+            SELECT {output_columns_sql}, bin_idx
             FROM ranked
             WHERE rn <= {int(n)}
             ORDER BY stratum, bin_idx, score DESC
@@ -2956,7 +2968,7 @@ class ParquetScoresDB(interface.HopliteDBInterface):
                 ) AS rn
                 FROM base
             )
-            SELECT {', '.join(output_columns)}
+            SELECT {output_columns_sql}
             FROM ranked
             WHERE rn <= {int(n)}
             ORDER BY stratum, score DESC
@@ -3191,6 +3203,9 @@ class ParquetScoresDB(interface.HopliteDBInterface):
       output_columns.append('stratum')
     if date_bins is not None:
       output_columns.append('date_bin_label')
+    output_columns_sql = ', '.join(
+        quote_sql_identifier(c) for c in output_columns
+    )
 
     try:
       base_query = f"""
@@ -3241,7 +3256,7 @@ class ParquetScoresDB(interface.HopliteDBInterface):
                 FROM binned
                 WHERE bin_idx IS NOT NULL
             )
-            SELECT {', '.join(output_columns)}, bin_idx
+            SELECT {output_columns_sql}, bin_idx
             FROM ranked
             WHERE rn <= {int(n)}
             ORDER BY stratum, bin_idx, score DESC
@@ -3255,7 +3270,7 @@ class ParquetScoresDB(interface.HopliteDBInterface):
                 ) AS rn
                 FROM base
             )
-            SELECT {', '.join(output_columns)}
+            SELECT {output_columns_sql}
             FROM ranked
             WHERE rn <= {int(n)}
             ORDER BY stratum, score DESC

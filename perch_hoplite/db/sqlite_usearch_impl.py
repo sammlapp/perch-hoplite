@@ -135,6 +135,12 @@ def is_valid_sql_identifier(name: str) -> bool:
   return re.match(r'^[a-zA-Z_][a-zA-Z0-9_]*$', name) is not None
 
 
+def quote_sql_identifier(name: str) -> str:
+  """Double-quote a SQL identifier so reserved words (e.g. `group`) work."""
+
+  return '"' + name.replace('"', '""') + '"'
+
+
 def normalize_sql_value(value: Any) -> Any:
   """Normalize a python value to one of the types supported by SQL."""
 
@@ -172,7 +178,7 @@ def format_sql_insert_values(
     if not is_valid_sql_identifier(key):
       raise ValueError(f'`{key}` is not a valid SQL identifier.')
 
-  columns = list(kwargs.keys())
+  columns = [quote_sql_identifier(key) for key in kwargs]
   placeholders = ['?'] * len(columns)
   values = normalize_sql_value(list(kwargs.values()))
 
@@ -189,7 +195,10 @@ def format_sql_update_on_conflict(*args: str) -> str:
   if not args:
     return 'DO NOTHING'
   else:
-    update_clauses_str = ', '.join([f'{key} = excluded.{key}' for key in args])
+    update_clauses_str = ', '.join([
+        f'{quote_sql_identifier(key)} = excluded.{quote_sql_identifier(key)}'
+        for key in args
+    ])
     return f'DO UPDATE SET {update_clauses_str}'
 
 
@@ -245,9 +254,9 @@ def format_sql_where_conditions(
 
     for key, value in op_filters.items():
       if table_prefix:
-        column = f'{table_prefix}.{key}'
+        column = f'{table_prefix}.{quote_sql_identifier(key)}'
       else:
-        column = key
+        column = quote_sql_identifier(key)
 
       # Check that the key is a valid SQL identifier.
       if not is_valid_sql_identifier(key):
@@ -699,7 +708,7 @@ class SQLiteUSearchDB(interface.HopliteDBInterface):
 
     cursor.execute(f"""
         ALTER TABLE {table_name}
-        ADD COLUMN {column_name} {PYTHON_TYPE_TO_SQL_TYPE[column_type]}
+        ADD COLUMN {quote_sql_identifier(column_name)} {PYTHON_TYPE_TO_SQL_TYPE[column_type]}
         """)
 
     # Clear the cached property so that it is recomputed on the next access.

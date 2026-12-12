@@ -169,6 +169,22 @@ class HopliteTest(parameterized.TestCase):
     self.assertTrue(found)
 
   @parameterized.product(db_type=test_utils.DB_TYPES)
+  def test_extra_column_reserved_word_name(self, db_type):
+    rng = np.random.default_rng(42)
+    db = test_utils.make_db(self.tempdir, db_type, 10, rng, EMBEDDING_SIZE)
+
+    db.add_extra_table_column('deployments', 'group', str)
+    self.assertIn('group', db.get_extra_table_columns()['deployments'])
+
+    # Project 'a' exists in every test DB (needed by multi-db wrappers).
+    dep_id = db.insert_deployment(name='reserved_dep', project='a', group='x')
+    self.assertEqual(db.get_deployment(dep_id).group, 'x')
+    if db_type in ('sqlite_usearch', 'multi_db_sqlite_usearch'):
+      # Upsert path (ON CONFLICT ... DO UPDATE) must also handle the name.
+      db.insert_deployment(name='reserved_dep', project='a', group='y')
+      self.assertEqual(db.get_deployment(dep_id).group, 'y')
+
+  @parameterized.product(db_type=test_utils.DB_TYPES)
   def test_labels_db_interface(self, db_type):
     rng = np.random.default_rng(42)
     db = test_utils.make_db(self.tempdir, db_type, 1000, rng, EMBEDDING_SIZE)
