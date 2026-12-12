@@ -40,8 +40,8 @@ Design (see `PARQUET_SCORES_DESIGN.md` for the full design summary):
     chunk file per `insert_deployment_scores()` call -- see that method and
     PARQUET_SCORES_DESIGN.md) and read via DuckDB's
     `parquet_scan`/`read_parquet` over all of a deployment's chunks at
-    once. `recordings.score_chunk_path` records which chunk file holds a
-    given recording's scores.
+    once. `recordings.score_chunk_path` records which chunk file (relative to
+    `scores_dir`) holds a given recording's scores.
   - `detections` is a new, small, id-bearing table for sparse
     score-thresholded single-class hits (see `datatypes.Detection`) -- this
     plays the role `windows` plays in other backends as the reviewable unit
@@ -689,7 +689,27 @@ class ParquetScoresDB(interface.HopliteDBInterface):
         ' ORDER BY score_chunk_path',
         [int(deployment_id)],
     ).fetchall()
-    return [epath.Path(row[0]) for row in rows]
+    return [self._resolve_chunk_path(row[0]) for row in rows]
+
+  def all_chunk_paths(self) -> list[epath.Path]:
+    """All score-chunk Parquet file paths referenced by any recording.
+
+    Like `deployment_chunk_paths()`, but across every deployment, in a
+    stable order.
+    """
+    rows = self.db.execute(
+        'SELECT DISTINCT score_chunk_path FROM recordings'
+        ' WHERE score_chunk_path IS NOT NULL ORDER BY score_chunk_path'
+    ).fetchall()
+    return [self._resolve_chunk_path(row[0]) for row in rows]
+
+  def _resolve_chunk_path(self, stored_path: str) -> epath.Path:
+    """The full path of a chunk, from a `recordings.score_chunk_path` value.
+
+    Chunk paths are stored relative to `scores_dir`, so the database folder
+    can be moved or copied.
+    """
+    return self.scores_dir / stored_path
 
   def _next_chunk_path(self, deployment_id: int) -> epath.Path:
     """The path a new score chunk for `deployment_id` should be written to.
@@ -1866,13 +1886,7 @@ class ParquetScoresDB(interface.HopliteDBInterface):
     if deployment_id is not None:
       chunk_paths = self.deployment_chunk_paths(int(deployment_id))
     else:
-      chunk_paths = [
-          epath.Path(row[0])
-          for row in self.db.execute(
-              'SELECT DISTINCT score_chunk_path FROM recordings'
-              ' WHERE score_chunk_path IS NOT NULL'
-          ).fetchall()
-      ]
+      chunk_paths = self.all_chunk_paths()
     return sum(
         pq.ParquetFile(chunk_path.as_posix()).metadata.num_rows
         for chunk_path in chunk_paths
@@ -2215,7 +2229,10 @@ class ParquetScoresDB(interface.HopliteDBInterface):
     self.db.execute(
         'UPDATE recordings SET score_chunk_path = ?'
         f' WHERE id IN ({placeholders})',
-        [chunk_path.as_posix(), *new_recording_ids],
+        [
+            chunk_path.relative_to(self.scores_dir).as_posix(),
+            *new_recording_ids,
+        ],
     )
 
   def _overwrite_recordings_in_place(
@@ -2253,7 +2270,7 @@ class ParquetScoresDB(interface.HopliteDBInterface):
       )
 
     for chunk_path_str, overwritten_ids in chunk_to_recording_ids.items():
-      chunk_path = epath.Path(chunk_path_str)
+      chunk_path = self._resolve_chunk_path(chunk_path_str)
       # NOTE(parquet_scores): read via pyarrow.parquet directly, not DuckDB's
       # `read_parquet` -- DuckDB's Arrow *export* widens the on-disk
       # half-float (float16) score columns to float32, which would make
@@ -3610,7 +3627,9 @@ class ParquetScoresDB(interface.HopliteDBInterface):
         ' AND score_chunk_path IS NOT NULL',
         [*unique_recording_ids, deployment_id],
     ).fetchall()
-    chunk_paths = [row[0] for row in relevant_chunk_rows]
+    chunk_paths = [
+        self._resolve_chunk_path(row[0]) for row in relevant_chunk_rows
+    ]
     if not chunk_paths:
       raise KeyError(
           'No score chunk files found for deployment'
@@ -3625,7 +3644,7 @@ class ParquetScoresDB(interface.HopliteDBInterface):
       class_columns_str = ', '.join(
           f'scores.{quote_sql_identifier(c)}' for c in class_labels
       )
-      paths_str = ', '.join(f"'{p}'" for p in chunk_paths)
+      paths_str = ', '.join(f"'{p.as_posix()}'" for p in chunk_paths)
       query = f"""
           SELECT keys._req_idx, {class_columns_str}
           FROM _score_keys AS keys

@@ -307,10 +307,8 @@ use it.
 
 ## Known limitations
 
-- **`score_chunk_path` stores the full path** (`db_path/scores/...`, as passed
-  to `create()`). If you move or rename the database directory, or open it
-  through a different relative path, reads will point at stale paths. Storing
-  paths relative to `scores_dir` would fix this.
+- **`score_chunk_path` is relative to `scores_dir`** (just the chunk's file
+  name), so the database folder can be moved or copied.
 - **No schema migration.** `_setup_tables()` returns immediately if
   `recordings` already exists. A `.duckdb` file created before
   `score_chunk_path` was added will not gain the column. Files named in the

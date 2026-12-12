@@ -24,6 +24,7 @@ backend-specific score/detection APIs.
 """
 
 import datetime as dt
+import os
 import shutil
 import tempfile
 
@@ -1427,6 +1428,63 @@ class ParquetScoresDBTest(parameterized.TestCase):
     np.testing.assert_allclose(
         sorted(batch.scores.tolist()),
         sorted(np.concatenate([scores_a, scores_b]).tolist()),
+    )
+
+  def write_two_scored_recordings(self, db):
+    deployment_id, recording_ids = self.insert_deployment_with_recordings(
+        db, num_recordings=2
+    )
+    scores = np.full((2, len(CLASS_LABELS)), 0.25, dtype=np.float16)
+    db.insert_deployment_scores(
+        deployment_id, recording_ids, [0.0, 0.0], [3.0, 3.0], scores
+    )
+    return deployment_id, recording_ids
+
+  def test_score_chunk_path_is_relative_to_scores_dir(self):
+    db = self.make_db()
+    _, recording_ids = self.write_two_scored_recordings(db)
+
+    stored = db.get_recording(recording_ids[0]).score_chunk_path
+    self.assertEqual(stored, f'deployment_{db.get_recording(recording_ids[0]).deployment_id}_0.parquet')
+    self.assertTrue((db.scores_dir / stored).exists())
+
+  def test_all_chunk_paths_spans_deployments(self):
+    db = self.make_db()
+    self.write_two_scored_recordings(db)
+    other_id, other_recordings = self.insert_deployment_with_recordings(
+        db, name='other'
+    )
+    scores = np.full((1, len(CLASS_LABELS)), 0.5, dtype=np.float16)
+    db.insert_deployment_scores(
+        other_id, other_recordings, [0.0], [3.0], scores
+    )
+
+    paths = db.all_chunk_paths()
+    self.assertLen(paths, 2)
+    self.assertTrue(all(p.parent == db.scores_dir and p.exists() for p in paths))
+
+  def test_moved_database_still_reads_scores(self):
+    db = self.make_db()
+    deployment_id, recording_ids = self.write_two_scored_recordings(db)
+    db.commit()
+    db.db.close()
+
+    moved = os.path.join(tempfile.mkdtemp(), 'moved_db')
+    self.addCleanup(shutil.rmtree, os.path.dirname(moved))
+    shutil.copytree(self.tempdir, moved)
+    shutil.rmtree(self.tempdir)
+    os.makedirs(self.tempdir)  # for tearDown
+
+    reloaded = psi.ParquetScoresDB.create(db_path=moved)
+    self.assertEqual(reloaded.count_windows(), 2)
+    self.assertLen(reloaded.get_scores(), 2)
+    top = reloaded.select_scores(
+        CLASS_LABELS[0], selection='top', n=1, by_deployment=True
+    )
+    self.assertLen(top, 1)
+    self.assertEqual(
+        reloaded.deployment_chunk_paths(deployment_id),
+        [reloaded.scores_dir / f'deployment_{deployment_id}_0.parquet'],
     )
 
   # ---------------------------------------------------------------------
