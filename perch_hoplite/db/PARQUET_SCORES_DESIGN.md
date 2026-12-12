@@ -176,7 +176,9 @@ file and no `recordings` update.
 `select_scores` arguments:
 - `selection='top'|'random'|'binned'`, with `n` rows per stratum (per bin for
   `'binned'`). `'binned'` takes `bin_edges` as percentiles in `[0, 1]`; cut
-  points come from `quantile_cont` within each stratum.
+  points come from `quantile_cont` within each stratum, and the `n` rows of each
+  bin are drawn uniformly at random (reproducibly with `random_seed`), not taken
+  from the top of the bin.
 - Stratification options can be combined: `by_deployment` (shorthand for
   `by_deployment_fields=['id']`), `by_deployment_fields` (any `deployments`
   columns, including extra columns; each one also becomes an output column),

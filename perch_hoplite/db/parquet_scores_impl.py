@@ -2581,14 +2581,15 @@ class ParquetScoresDB(interface.HopliteDBInterface):
 
     Returns:
       A tuple `(order_expr, random_select)`: `order_expr` is what to
-      `ORDER BY` within each stratum (`'score DESC'` for `'top'`/`'binned'`,
-      `'random_key'` for `'random'`), and `random_select` is an extra
+      `ORDER BY` within each stratum (`'score DESC'` for `'top'`,
+      `'random_key'` for `'random'`; `'binned'` also ranks by `'random_key'`,
+      within each score bin), and `random_select` is an extra
       `, ... AS random_key` clause to splice into the `SELECT` list (empty
-      string unless `selection='random'`).
+      string for `'top'`).
     """
-    order_expr = 'random_key' if selection == 'random' else 'score DESC'
-    if selection != 'random':
-      return order_expr, ''
+    if selection == 'top':
+      return 'score DESC', ''
+    order_expr = 'random_key'
 
     if random_seed is not None:
       # `ORDER BY random()` is NOT reproducible in DuckDB across repeated
@@ -2682,10 +2683,10 @@ class ParquetScoresDB(interface.HopliteDBInterface):
         result):
           - `'top'`: the `n` highest-scoring rows.
           - `'random'`: `n` uniformly random rows (see `random_seed`).
-          - `'binned'`: `n` rows from *each* percentile bin defined by
-            `bin_edges`, selected by highest score within the bin. Bin
-            cutpoints are computed from the (stratum-local, if stratified)
-            score distribution via `quantile_cont`, not fixed score values.
+          - `'binned'`: `n` uniformly random rows from *each* percentile bin
+            defined by `bin_edges` (see `random_seed`). Bin cutpoints are
+            computed from the (stratum-local, if stratified) score
+            distribution via `quantile_cont`, not fixed score values.
       n: Rows to select (per stratum and, for `'binned'`, per bin). Required
         for all selection modes.
       bin_edges: Percentile bin edges in `[0, 1]`, e.g. `[0, .5, .75, .875,
@@ -2733,7 +2734,7 @@ class ParquetScoresDB(interface.HopliteDBInterface):
         `insert_recording`).
       end_date: If provided, only recordings with `datetime <= end_date`.
         Must be timezone-aware; a naive datetime is rejected.
-      random_seed: Only used when `selection='random'`. If provided, makes
+      random_seed: Only used when `selection` is `'random'` or `'binned'`. If provided, makes
         the sample reproducible (same seed + same data -> same rows).
 
     Returns:
@@ -2777,7 +2778,7 @@ class ParquetScoresDB(interface.HopliteDBInterface):
           max_score=0.95,
           start_date=dt.datetime(2024, 6, 1, tzinfo=dt.timezone.utc),
           end_date=dt.datetime(2024, 9, 1, tzinfo=dt.timezone.utc),
-          random_seed=0,  # Unused for selection='binned'; harmless to pass.
+          random_seed=0,  # Makes the random draw within each bin reproducible.
       )
       # result columns: deployment_id, deployment_name, recording_id,
       # recording_filename, recording_datetime, start_time, end_time,
@@ -2936,7 +2937,7 @@ class ParquetScoresDB(interface.HopliteDBInterface):
             ),
             ranked AS (
                 SELECT *, ROW_NUMBER() OVER (
-                    PARTITION BY stratum, bin_idx ORDER BY score DESC
+                    PARTITION BY stratum, bin_idx ORDER BY random_key
                 ) AS rn
                 FROM binned
                 WHERE bin_idx IS NOT NULL
@@ -3007,8 +3008,8 @@ class ParquetScoresDB(interface.HopliteDBInterface):
         class are considered.
       selection: Same as `select_scores()`: `'top'` (the `n` highest-scoring
         detections), `'random'` (`n` uniformly random detections, see
-        `random_seed`), or `'binned'` (`n` detections from each percentile
-        bin defined by `bin_edges`).
+        `random_seed`), or `'binned'` (`n` uniformly random detections from
+        each percentile bin defined by `bin_edges`; see `random_seed`).
       n: Detections to select (per stratum and, for `'binned'`, per bin).
         Required for all selection modes.
       bin_edges: Percentile bin edges in `[0, 1]`. Required (and only used)
@@ -3045,7 +3046,7 @@ class ParquetScoresDB(interface.HopliteDBInterface):
         start_date`. Must be timezone-aware; a naive datetime is rejected.
       end_date: If provided, only recordings with `datetime <= end_date`.
         Must be timezone-aware; a naive datetime is rejected.
-      random_seed: Only used when `selection='random'`. If provided, makes
+      random_seed: Only used when `selection` is `'random'` or `'binned'`. If provided, makes
         the sample reproducible (same seed + same data -> same rows).
 
     Returns:
@@ -3091,7 +3092,7 @@ class ParquetScoresDB(interface.HopliteDBInterface):
           max_score=0.95,
           start_date=dt.datetime(2024, 6, 1, tzinfo=dt.timezone.utc),
           end_date=dt.datetime(2024, 9, 1, tzinfo=dt.timezone.utc),
-          random_seed=0,  # Unused for selection='binned'; harmless to pass.
+          random_seed=0,  # Makes the random draw within each bin reproducible.
       )
       # result columns: detection_id, deployment_id, deployment_name,
       # recording_id, recording_filename, recording_datetime, start_time,
@@ -3235,7 +3236,7 @@ class ParquetScoresDB(interface.HopliteDBInterface):
             ),
             ranked AS (
                 SELECT *, ROW_NUMBER() OVER (
-                    PARTITION BY stratum, bin_idx ORDER BY score DESC
+                    PARTITION BY stratum, bin_idx ORDER BY random_key
                 ) AS rn
                 FROM binned
                 WHERE bin_idx IS NOT NULL

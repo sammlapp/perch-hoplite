@@ -1107,6 +1107,20 @@ class ParquetScoresDBTest(parameterized.TestCase):
     for bin_idx in sorted(bin_maxes.index)[:-1]:
       self.assertLessEqual(bin_maxes[bin_idx], bin_mins[bin_idx + 1] + 1e-6)
 
+  def test_select_detections_binned_draws_randomly_within_bins(self):
+    db, _ = self.make_multi_deployment_detections(
+        num_recordings=200, num_deployments=1
+    )
+    kwargs = dict(selection='binned', n=5, bin_edges=[0, 0.5, 1])
+    first = db.select_detections(random_seed=1, **kwargs)
+    again = db.select_detections(random_seed=1, **kwargs)
+    other = db.select_detections(random_seed=2, **kwargs)
+    keys = lambda df: set(zip(df['recording_id'], df['start_time']))
+    self.assertEqual(keys(first), keys(again))
+    self.assertNotEqual(keys(first), keys(other))
+    overall_top = db.select_detections(selection='top', n=5)['score']
+    self.assertLess(first[first['bin_idx'] == 1]['score'].min(), overall_top.min())
+
   def test_select_detections_by_date_week(self):
     db, _ = self.make_multi_deployment_detections(
         num_recordings=14, num_deployments=1
@@ -2067,6 +2081,26 @@ class ParquetScoresDBTest(parameterized.TestCase):
     bin_mins = result.groupby('bin_idx')['score'].min()
     for bin_idx in sorted(bin_maxes.index)[:-1]:
       self.assertLessEqual(bin_maxes[bin_idx], bin_mins[bin_idx + 1] + 1e-6)
+
+  def test_select_scores_binned_draws_randomly_within_bins(self):
+    db, _, _ = self.make_multi_deployment_scores(
+        num_recordings=200, num_deployments=1
+    )
+    kwargs = dict(selection='binned', n=5, bin_edges=[0, 0.5, 1])
+
+    def draw(seed):
+      result = db.select_scores('alpha', random_seed=seed, **kwargs)
+      return result, set(zip(result['recording_id'], result['start_time']))
+
+    first, first_keys = draw(1)
+    self.assertEqual(len(first), 10)  # 5 per bin
+    self.assertEqual(first_keys, draw(1)[1])  # reproducible with a seed
+    self.assertNotEqual(first_keys, draw(2)[1])  # and different across seeds
+    # The top bin's draw is not simply the highest scores overall (a random
+    # draw of 5 from ~100 rows is essentially never the 5 highest).
+    top_bin_scores = first[first['bin_idx'] == 1]['score']
+    overall_top = db.select_scores('alpha', selection='top', n=5)['score']
+    self.assertLess(top_bin_scores.min(), overall_top.min())
 
   def test_select_scores_binned_stratified_by_deployment(self):
     db, deployment_ids, _ = self.make_multi_deployment_scores(
