@@ -229,6 +229,92 @@ class ParquetScoresDBTest(parameterized.TestCase):
     self.assertEqual(same_id, deployment_id)
     self.assertEqual(db.get_deployment(deployment_id).group, 'y')
 
+  @parameterized.parameters(False, True)
+  def test_insert_deployment_handle_duplicates_skip(self, with_recordings):
+    db = self.make_db()
+    deployment_id = db.insert_deployment(
+        name='d1', project='p1', latitude=1.0, longitude=2.0
+    )
+    if with_recordings:
+      db.insert_recording(filename='f1.wav', deployment_id=deployment_id)
+
+    same_id = db.insert_deployment(
+        name='d1',
+        project='p1',
+        latitude=9.0,
+        longitude=9.0,
+        handle_duplicates='skip',
+    )
+    self.assertEqual(same_id, deployment_id)
+    deployment = db.get_deployment(deployment_id)
+    self.assertEqual((deployment.latitude, deployment.longitude), (1.0, 2.0))
+
+    new_id = db.insert_deployment(
+        name='d2', project='p1', latitude=3.0, handle_duplicates='skip'
+    )
+    self.assertNotEqual(new_id, deployment_id)
+    self.assertEqual(db.get_deployment(new_id).latitude, 3.0)
+
+  @parameterized.parameters(False, True)
+  def test_insert_deployment_handle_duplicates_error(self, with_recordings):
+    db = self.make_db()
+    deployment_id = db.insert_deployment(name='d1', project='p1', latitude=1.0)
+    if with_recordings:
+      db.insert_recording(filename='f1.wav', deployment_id=deployment_id)
+
+    with self.assertRaisesRegex(RuntimeError, 'Duplicate row found'):
+      db.insert_deployment(
+          name='d1', project='p1', latitude=9.0, handle_duplicates='error'
+      )
+    self.assertEqual(db.get_deployment(deployment_id).latitude, 1.0)
+    new_id = db.insert_deployment(
+        name='d2', project='p1', handle_duplicates='error'
+    )
+    self.assertNotEqual(new_id, deployment_id)
+
+  def test_insert_deployment_handle_duplicates_overwrite_is_default(self):
+    db = self.make_db()
+    deployment_id = db.insert_deployment(name='d1', project='p1', latitude=1.0)
+    db.insert_recording(filename='f1.wav', deployment_id=deployment_id)
+
+    same_id = db.insert_deployment(
+        name='d1', project='p1', latitude=9.0, handle_duplicates='overwrite'
+    )
+    self.assertEqual(same_id, deployment_id)
+    self.assertEqual(db.get_deployment(deployment_id).latitude, 9.0)
+
+  def test_insert_recording_handle_duplicates(self):
+    db = self.make_db()
+    deployment_id = db.insert_deployment(name='d1', project='p1')
+    first = dt.datetime(2024, 1, 1, tzinfo=dt.timezone.utc)
+    second = dt.datetime(2025, 1, 1, tzinfo=dt.timezone.utc)
+    recording_id = db.insert_recording(
+        filename='f1.wav', datetime=first, deployment_id=deployment_id
+    )
+
+    skipped_id = db.insert_recording(
+        filename='f1.wav',
+        datetime=second,
+        deployment_id=deployment_id,
+        handle_duplicates='skip',
+    )
+    self.assertEqual(skipped_id, recording_id)
+    self.assertEqual(db.get_recording(recording_id).datetime, first)
+
+    with self.assertRaisesRegex(RuntimeError, 'Duplicate row found'):
+      db.insert_recording(
+          filename='f1.wav',
+          datetime=second,
+          deployment_id=deployment_id,
+          handle_duplicates='error',
+      )
+    self.assertEqual(db.get_recording(recording_id).datetime, first)
+
+    db.insert_recording(
+        filename='f1.wav', datetime=second, deployment_id=deployment_id
+    )
+    self.assertEqual(db.get_recording(recording_id).datetime, second)
+
   def test_insert_deployment_omitted_fields_preserve_existing_values(self):
     # Regression test: a duplicate-matching insert_deployment() call that
     # omits latitude/longitude (they default to None) must NOT blank out

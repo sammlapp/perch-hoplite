@@ -1127,6 +1127,7 @@ class ParquetScoresDB(interface.HopliteDBInterface):
       update_columns: Sequence[str],
       insert_kwargs: dict[str, Any],
       error_context: str,
+      handle_duplicates: Literal['overwrite', 'skip', 'error'] = 'overwrite',
   ) -> int:
     """Insert-or-update a row, working around a DuckDB upsert limitation.
 
@@ -1145,18 +1146,31 @@ class ParquetScoresDB(interface.HopliteDBInterface):
       conflict_columns: The columns forming the table's uniqueness
         constraint (used for `ON CONFLICT` and, in the fallback path, the
         lookup `WHERE` clause).
-      update_columns: The columns to update when a conflicting row exists.
+      update_columns: The columns to update when a conflicting row exists
+        and `handle_duplicates='overwrite'`.
       insert_kwargs: The full set of column values for the insert.
       error_context: Extra text appended to the `RuntimeError` raised if the
         statement fails outright (e.g. a bad foreign key elsewhere in
         `insert_kwargs`).
+      handle_duplicates: What to do when a row with the same
+        `conflict_columns` exists. `'overwrite'` updates `update_columns` of
+        the existing row (a column given as `None` keeps its value),
+        `'skip'` leaves the existing row as it is and returns its id, and
+        `'error'` raises a `RuntimeError`.
 
     Returns:
-      The id of the inserted or updated row.
+      The id of the inserted, updated or (`'skip'`) existing row.
     """
+    if handle_duplicates not in ('overwrite', 'skip', 'error'):
+      raise ValueError(
+          "`handle_duplicates` must be one of 'overwrite', 'skip' or 'error',"
+          f' got {handle_duplicates!r}.'
+      )
     columns_str, placeholders_str, values = format_sql_insert_values(
         **insert_kwargs
     )
+    if handle_duplicates != 'overwrite':
+      update_columns = []
     update_clause_str = format_sql_update_on_conflict(table, *update_columns)
     conflict_columns_str = ', '.join(
         quote_sql_identifier(c) for c in conflict_columns
@@ -1211,9 +1225,28 @@ class ParquetScoresDB(interface.HopliteDBInterface):
         )
       return row_id
 
-    if result is None:
+    if result is not None:
+      return result[0]
+
+    if handle_duplicates == 'overwrite':
       raise RuntimeError(f'Error inserting into `{table}`. {error_context}')
-    return result[0]
+
+    # `DO NOTHING` fired (no row returned): the row already exists.
+    lookup_conditions = ' AND '.join(
+        f'{quote_sql_identifier(c)} = ?' for c in conflict_columns
+    )
+    existing = self.db.execute(
+        f'SELECT id FROM {table} WHERE {lookup_conditions}',
+        [insert_kwargs[c] for c in conflict_columns],
+    ).fetchone()
+    if existing is None:
+      raise RuntimeError(f'Error inserting into `{table}`. {error_context}')
+    if handle_duplicates == 'error':
+      raise RuntimeError(
+          f'Duplicate row found in `{table}` (id = {existing[0]}), but'
+          " `handle_duplicates` is set to 'error'."
+      )
+    return existing[0]
 
   # ---------------------------------------------------------------------
   # deployments.
@@ -1225,9 +1258,27 @@ class ParquetScoresDB(interface.HopliteDBInterface):
       project: str,
       latitude: float | None = None,
       longitude: float | None = None,
+      handle_duplicates: Literal['overwrite', 'skip', 'error'] = 'overwrite',
       **kwargs: Any,
   ) -> int:
-    """Insert a deployment into the database."""
+    """Insert a deployment into the database.
+
+    A deployment's identity is `(name, project)`.
+
+    Args:
+      name: The deployment's name.
+      project: The project the deployment belongs to.
+      latitude: The (optional) latitude.
+      longitude: The (optional) longitude.
+      handle_duplicates: What to do if the deployment already exists.
+        `'overwrite'` (default) updates the given fields of the existing
+        deployment, keeping those given as `None`; `'skip'` leaves it
+        untouched and returns its id; `'error'` raises a `RuntimeError`.
+      **kwargs: Extra columns of the deployment.
+
+    Returns:
+      The id of the inserted (or, on a duplicate, the existing) deployment.
+    """
     for key, value in kwargs.items():
       if key not in self._extra_table_columns['deployments']:
         self.add_extra_table_column('deployments', key, type(value))
@@ -1249,6 +1300,7 @@ class ParquetScoresDB(interface.HopliteDBInterface):
         ],
         insert_kwargs=insert_kwargs,
         error_context='',
+        handle_duplicates=handle_duplicates,
     )
 
   def get_deployment(self, deployment_id: int) -> datatypes.Deployment:
@@ -1321,6 +1373,7 @@ class ParquetScoresDB(interface.HopliteDBInterface):
       filename: str,
       datetime: dt.datetime | None = None,
       deployment_id: int | None = None,
+      handle_duplicates: Literal['overwrite', 'skip', 'error'] = 'overwrite',
       **kwargs: Any,
   ) -> int:
     """Insert a recording into the database.
@@ -1333,6 +1386,14 @@ class ParquetScoresDB(interface.HopliteDBInterface):
         require silently assuming a timezone.
       deployment_id: The (optional) id of the deployment this recording
         belongs to.
+      handle_duplicates: What to do if a recording with this `(filename,
+        deployment_id)` exists. `'overwrite'` (default) updates the given
+        fields of the existing recording, keeping those given as `None`;
+        `'skip'` leaves it untouched and returns its id; `'error'` raises a
+        `RuntimeError`. Note: recordings with `deployment_id=None` are never
+        considered duplicates (SQL treats NULLs as distinct in a uniqueness
+        constraint), so inserting the same filename twice without a
+        deployment creates two recordings regardless of this setting.
       **kwargs: Additional keyword arguments to pass to the recording.
 
     Returns:
@@ -1359,6 +1420,7 @@ class ParquetScoresDB(interface.HopliteDBInterface):
         ],
         insert_kwargs=insert_kwargs,
         error_context='Check that the deployment_id exists.',
+        handle_duplicates=handle_duplicates,
     )
 
   def get_recording(self, recording_id: int) -> datatypes.Recording:

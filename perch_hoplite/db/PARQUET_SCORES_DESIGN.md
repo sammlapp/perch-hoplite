@@ -134,6 +134,16 @@ These follow the standard interface: `insert_deployment`, `get_deployment`,
 `remove_annotation`, `get_all_annotations`, `get_all_labels`,
 `count_each_label`.
 
+`insert_deployment` (identity `(name, project)`) and `insert_recording`
+(identity `(filename, deployment_id)`) take
+`handle_duplicates='overwrite'|'skip'|'error'`. `'overwrite'` (default) updates
+the given fields of the existing row (a field given as `None` keeps its value),
+`'skip'` returns the existing row's id and changes nothing, and `'error'`
+raises a `RuntimeError`. Any other value raises a `ValueError`. Recordings with
+`deployment_id=None` are never treated as duplicates (SQL treats NULLs as
+distinct in a uniqueness constraint), so the same filename inserted twice
+without a deployment creates two recordings regardless of `handle_duplicates`.
+
 ### Writing scores
 
 ```python
